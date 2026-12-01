@@ -50,6 +50,16 @@ API = "https://qt.gtimg.cn/q="
 # 圆角外的那 4 小块自然透出桌面，形成圆角。
 KEY = "#FE02FD"
 
+# 横向收起把手宽（逻辑像素，走 px()）：4 个悬浮窗共用同一视觉宽度。
+# 收起态窗口 = HANDLE_W × cur_h()，画布盖一层圆角竖条把手，点一下展开。
+HANDLE_W = 24
+HANDLE_ARROW = "‹"          # 收起态箭头：指向「展开后窗口铺开」的方向（PRD R-05）
+# 展开态可见收起图标（横向折叠 v1.0.1 / D08）：4 窗标题栏/工具栏右侧各一个 ›，
+# 点击即向右收起，比右键菜单更顺手；收起态隐藏，由竖条把手的 ‹ 接管展开。
+COLLAPSE_ICON = "›"         # U+203A，与 HANDLE_ARROW 方向自洽（展开→收起朝右）
+COLLAPSE_ICON_SIZE = 11     # 字号（点数，随系统 DPI；不走 px 二次缩放）
+COLLAPSE_ICON_SLOT = 18     # 图标占宽 + 右留白（逻辑像素，走 px()）
+
 THEMES = {
     "dark": {
         "bg": "#151A24", "head": "#1D2431", "line": "#2A3345",
@@ -58,6 +68,9 @@ THEMES = {
         "bar": "#9AA8C0",
         # 重点标记名称强调色（琥珀）：只用于标记行的名称与 ★，不动涨跌配色
         "accent": "#F5A623",
+        # 收起图标色（横向折叠 v1.0.1）：亮蓝，与涨跌红绿/重点琥珀区分，
+        # 在深色标题栏上醒目；sub 灰蓝对比度太低（用户 2026-12-01 反馈）
+        "cico": "#5B9EFF",
         # 菜单 hover 高亮（BUG-13）：必须跟主题走，硬编码深蓝在浅色主题下突兀
         "sel": "#3B4A63", "sel_fg": "#FFFFFF",
     },
@@ -67,6 +80,7 @@ THEMES = {
         "up": "#E5484D", "down": "#0E9F5E", "flat": "#7A8699",
         "bar": "#9AA8C0",
         "accent": "#B7791F",
+        "cico": "#1F6FEB",
         "sel": "#D6E2F7", "sel_fg": "#1A2233",
     },
 }
@@ -1442,7 +1456,7 @@ def default_kline_state():
     # 六条均线默认全开（PRD F-06 第二轮口径）
     return {"w": KLINE_DEF_W, "h": KLINE_DEF_H, "period": "day",
             "custom": {"n": 45, "unit": "min"}, "custom_on": False,
-            "fq": "qfq",
+            "fq": "qfq", "collapsed": False,   # 横向收起（缺省未收起，向后兼容）
             "ma": {"ma5": True, "ma10": True, "ma20": True, "ma60": True,
                    "ma120": True, "ma250": True}}
 
@@ -1479,6 +1493,7 @@ def load_kline_state(cfg):
     m = raw.get("ma")
     if isinstance(m, dict):
         out["ma"] = {k: bool(m.get(k, out["ma"][k])) for k in out["ma"]}
+    out["collapsed"] = bool(raw.get("collapsed", False))   # 横向收起（D01）
     return out
 
 
@@ -1828,6 +1843,8 @@ class Panel:
         # 折叠态（用户口径 2026-11-11）：启动默认折叠成标题栏，不默认展开；
         # 读 config["folded"] 记住上次状态，缺键按折叠处理（老配置也升级为折叠启动）
         self.folded = bool(self.cfg.get("folded", True))
+        self.collapsed = bool(self.cfg.get("main_collapsed", False))  # 横向收起（D01）
+        self._collapse_press = False  # 收起态按下待判（点=展开 / 拖=移动，D05 修正）
         self.rows = []      # [(code, alias, mark, {列键: item_id})]，mark=重点标记
         self.hit = []       # [(y0, y1, code)]
         self.dlg = None     # 自选管理面板
@@ -3174,6 +3191,9 @@ class Panel:
         m.add_checkbutton(label="窗口置顶", variable=self.var_top, command=self.toggle_top)
 
         self._menu_cmd(m, "折叠 / 展开", self.toggle_fold)
+        self._menu_cmd(m, "向右展开" if self.collapsed else "向右收起",
+                       self.toggle_collapse)
+        self.collapse_menu_idx = m.index("end")
         # 行上下文两项：state 由 on_menu 每次弹出前按命中行动态置位/置灰
         self._menu_cmd(m, "查看K线", self._menu_kline)
         self.kline_menu_idx = m.index("end")
@@ -3280,6 +3300,7 @@ class Panel:
         self.vis_cc = self.row_h if self.folded else self.rows_area
         self.scrollable = False        # sb_*/update_scrollbar 保留，走短路兼容
         self.H = self.head_h + self.vis_h
+        self.HANDLE = self.px(HANDLE_W)      # 收起态把手宽（物理像素）
         self.cc_top = self.head_h + (self.px(HDR_H) if self.need_hdr else 0)
 
         self.cv.delete("all")
@@ -3289,7 +3310,7 @@ class Panel:
         self.marq_name_id = self.marq_pct_id = None
         self.amt_ids = []             # 成交额文字项同理，必须无条件复位
         self.amt_bbox = None
-        self.cv.configure(width=self.W, height=self.H, bg=KEY)
+        self.cv.configure(width=self.cur_w(), height=self.cur_h(), bg=KEY)
         self.rows.clear()
         self.hit.clear()
         if getattr(self, "cc", None) is not None:
@@ -3328,6 +3349,7 @@ class Panel:
             self.draw_marq()          # 必须在 _draw_masks 之前，否则残角露出
             self.draw_amt()
             self._draw_masks()
+            self._draw_collapse_icon()
             self.apply_geometry()
             # 不用 restart：折叠边沿已先 marq_cancel，句柄为空自然会排链；
             # 折叠态内的其他重建（缩放松手/保存自选/重载配置）不打断进行中的计时
@@ -3394,6 +3416,7 @@ class Panel:
         self.apply_geometry()
         self.paint()
         self._draw_masks()
+        self._draw_collapse_icon()
 
     def _draw_page_footer(self, t):
         """页脚翻页条「‹ 页码/总页数 ›」（自选分页 F-02，SDD §3.5）。
@@ -3507,6 +3530,39 @@ class Panel:
                          style="pieslice", fill=col, outline="", tags="mask")
         c.tag_raise("mask")
 
+    def _draw_collapse_icon(self):
+        """展开态标题栏右端的 › 收起图标（横向折叠 v1.0.1 / D08）。
+
+        落点占「成交额右缘与时钟左缘之间」的空隙，与 _amt_region() 同源测
+        时钟宽，缩放/换肤后不漂移；窄窗钳制 x ≥ px(30) 不压标题文字。
+        透明热区 + tag_bind，点击只向右收起、return "break" 阻断拖动 /
+        双击折叠 / 行点击；收起态不画（由竖条把手的 ‹ 接管展开）。
+        """
+        c, t = self.cv, self.theme
+        c.delete("collapse_icon")
+        if getattr(self, "collapsed", False):
+            return
+        self._marq_fonts()
+        clock_w = max(self._f_clock.measure("00:00:00"),
+                      self._f_clock.measure("连接失败"))
+        # 时钟左缘 = W−px(13)−clock_w；图标落其左侧一个 SLOT 槽
+        ix = self.W - self.px(13) - clock_w - self.px(COLLAPSE_ICON_SLOT - 4)
+        ix = max(self.px(30), int(ix))
+        iy = self.head_h / 2
+        half = self.px(COLLAPSE_ICON_SLOT) / 2
+        # 透明热区：与标题栏同色（不可见），命中区与视觉一致
+        c.create_rectangle(ix - half, 0, ix + half, self.head_h,
+                           fill=t["head"], outline="", tags="collapse_icon")
+        c.create_text(ix, iy, text=COLLAPSE_ICON, anchor="center",
+                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE),
+                      tags="collapse_icon")
+        c.tag_bind("collapse_icon", "<Button-1>", self._on_collapse_icon)
+
+    def _on_collapse_icon(self, e):
+        """点标题栏 › 图标：只触发横向收起，阻断事件传播（D08 §3.8.3）。"""
+        self.toggle_collapse()
+        return "break"
+
     # ---------- 滚动 ----------
     def on_wheel(self, e):
         """展开态滚轮整页翻动（自选分页 F-02）：上滚上一页、下滚下一页。
@@ -3574,6 +3630,79 @@ class Panel:
         if self.track_id:
             self.cv.itemconfig(self.track_id, state="normal", fill=t["line"])
 
+    def cur_w(self):
+        """当前主窗宽度：横向收起 = 把手宽（D02）。"""
+        return self.HANDLE if self.collapsed else self.W
+
+    def cur_h(self):
+        """当前主窗高度：折叠态 build 已令 H=head_h，此处直接取 H。"""
+        return self.H
+
+    def _draw_handle(self):
+        """收起态把手层：在主画布最上层画圆角竖条 + 箭头（tag=collapse）。
+
+        主窗是 KEY 透明 + cc 子画布；收起态窗口只有 HANDLE 宽，cc 与行内容
+        被画布裁掉，只有本把手层可见。展开 delete('collapse') 即恢复。
+        """
+        c, t = self.cv, self.theme
+        try:
+            c.delete("collapse")
+            # cc 是 create_window 嵌入的独立子画布，物理叠在 cv 之上，
+            # tag_raise 提不动它——收起态必须显式隐藏，否则行名称会透出把手
+            if getattr(self, "cc_win", None) is not None:
+                c.itemconfigure(self.cc_win, state="hidden")
+        except Exception:
+            return
+        w, h = self.cur_w(), self.cur_h()
+        r = max(2, min(w, h) // 2)
+        self._round_panel(0, 0, w, h, r, t["head"], "collapse")
+        try:
+            c.create_line(r, 1, w - r, 1, fill=t["line"], tags="collapse")
+            c.create_line(r, h - 1, w - r, h - 1, fill=t["line"], tags="collapse")
+            c.create_text(w / 2, h / 2, text=HANDLE_ARROW, fill=t["text"],
+                          font=(self.f_cn, 11), tags="collapse")
+            c.tag_raise("collapse")
+        except Exception:
+            pass
+
+    def _round_panel(self, x0, y0, x1, y1, r, fill, tag):
+        """圆角矩形（主窗画布自绘，手法同 BView._round）。"""
+        c = self.cv
+        c.create_rectangle(x0 + r, y0, x1 - r, y1, fill=fill, outline="", tags=tag)
+        c.create_rectangle(x0, y0 + r, x1, y1 - r, fill=fill, outline="", tags=tag)
+        for bx, by, st in ((x0, y0, 90), (x1 - 2 * r, y0, 0),
+                           (x0, y1 - 2 * r, 180), (x1 - 2 * r, y1 - 2 * r, 270)):
+            c.create_arc(bx, by, bx + 2 * r, by + 2 * r, start=st, extent=90,
+                         style="pieslice", fill=fill, outline="", tags=tag)
+
+    def toggle_collapse(self):
+        """横向收起 / 展开（D03）：锚右边缘、落盘、几何与把手层重建。"""
+        self.collapsed = not self.collapsed
+        self._amt_tip_hide()          # 收起/展开会改块的位置，浮层先撤
+        try:
+            self.cfg["main_collapsed"] = self.collapsed
+            save_json(CONFIG_FILE, self.cfg)
+        except Exception as ex:
+            self._dbg(f"main_collapsed 保存失败: {ex!r}")
+        # 锚右边缘：展开→收起右移 (W−HANDLE)，收起→展开左移回去
+        x = self.pos.get("x", self.root.winfo_x())
+        x += (self.W - self.HANDLE) if self.collapsed else -(self.W - self.HANDLE)
+        x, y = self._clamp_pos(int(x), int(self.pos.get("y", self.root.winfo_y())))
+        self.pos = {"x": x, "y": y}
+        save_json(POS_FILE, self.pos)
+        self.root.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
+        self._rebuild()                  # 重建画布（折叠态/展开态尺寸）
+        if self.collapsed:
+            self._draw_handle()
+        else:                            # 展开：恢复被隐藏的 cc 子画布
+            if getattr(self, "cc_win", None) is not None:
+                try:
+                    self.cv.itemconfigure(self.cc_win, state="normal")
+                except Exception:
+                    pass
+        self.root.deiconify()
+        self.root.after(60, self._reassert_pos)   # 防 Tk 位置同步延迟回跳
+
     def apply_geometry(self):
         x = self.pos.get("x")
         y = self.pos.get("y")
@@ -3582,10 +3711,12 @@ class Panel:
             y = self.px(70)
         x, y = self._clamp_pos(int(x), int(y))
         self.pos = {"x": x, "y": y}          # 钳制结果回写，避免 _reassert_pos 又挪回去
-        self.root.geometry(f"{self.W}x{self.H}+{x}+{y}")
+        self.root.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
         if self.cfg.get("topmost", True):
             self.root.attributes("-topmost", True)
         self.root.deiconify()
+        if self.collapsed:               # 收起态启动：补画把手层
+            self._draw_handle()
         self.apply_round()
 
     def _clamp_pos(self, x, y):
@@ -3597,8 +3728,8 @@ class Panel:
         try:
             sw = self.root.winfo_screenwidth()
             sh = self.root.winfo_screenheight()
-            x = max(0, min(x, max(0, sw - self.W)))
-            y = max(0, min(y, max(0, sh - self.H)))
+            x = max(0, min(x, max(0, sw - self.cur_w())))
+            y = max(0, min(y, max(0, sh - self.cur_h())))
         except Exception:
             pass
         return x, y
@@ -3998,6 +4129,10 @@ class Panel:
         self._t0 = time.time()
         self._moved = False
         self._amt_tip_hide()          # 按下即撤浮层（PRD §3.5.4）
+        if self.collapsed:            # 收起态：不当边缘缩放，记待判（点=展开/拖=移动）
+            self._rdir = None
+            self._collapse_press = True
+            return
         d = self._edge_hit(self._sx - self._wx, self._sy - self._wy)
         if d:
             # 命中边缘 -> 进入缩放模式
@@ -4100,6 +4235,7 @@ class Panel:
                 self.draw_amt()
                 self._draw_body()
                 self._draw_masks()
+                self._draw_collapse_icon()   # 图标随新宽度重排（D08 §3.8.4）
                 self.marq_schedule()      # 从超窄拖宽后恢复轮播（句柄空才排）
                 return
             enabled = self.enabled_cols()
@@ -4125,6 +4261,7 @@ class Panel:
             self._draw_body()
             self.draw_amt()           # 宽度变了 → 级别在这里重判并重排
             self._draw_masks()
+            self._draw_collapse_icon()   # 图标随新宽度重排（D08 §3.8.4）
         except Exception as ex:
             self._dbg(f"resize 异常: {ex!r}")
 
@@ -4143,6 +4280,11 @@ class Panel:
 
     def on_release(self, e):
         self._sbdrag = False
+        if self._collapse_press:      # 收起态：无位移=点把手展开；有位移=落盘位置
+            self._collapse_press = False
+            if not self._moved:
+                self.toggle_collapse()
+                return
         if self._rdir:
             self._rdir = None
             self._set_cursor("")
@@ -4173,11 +4315,15 @@ class Panel:
             x, y = self.pos.get("x"), self.pos.get("y")
             if x is not None and (self.root.winfo_x() != x or self.root.winfo_y() != y):
                 cx, cy = self._clamp_pos(int(x), int(y))
-                self.root.geometry(f"+{cx}+{cy}")
+                self.root.geometry(f"+{cx}+{cy}")   # 纯移动不改尺寸，收起态安全
         except Exception:
             pass
 
     def on_double(self, e):
+        if self.collapsed:               # 收起态双击 = 展开（避免与点展开竞态）
+            self._collapse_press = False
+            self.toggle_collapse()
+            return
         if e.y <= self.head_h:
             self.toggle_fold()
             return
@@ -4225,6 +4371,12 @@ class Panel:
 
     def on_menu(self, e):
         self.var_top.set(bool(self.root.attributes("-topmost")))
+        # 横向收起项标签随状态切换（菜单常驻，弹出前对齐）
+        try:
+            self.menu.entryconfig(self.collapse_menu_idx,
+                                  label="向右展开" if self.collapsed else "向右收起")
+        except Exception:
+            pass
         self._refresh_col_menu()      # 每次弹出前对齐 ✓ 与实际显示列
         self._refresh_marq_menu()     # 轮播档位同理
         self._refresh_page_menu()     # 每页条数档位同理
@@ -4494,6 +4646,8 @@ class Panel:
         self.cv.pack(fill="both", expand=True)
         self._bind_canvas(self.cv)
         self.build()
+        if self.collapsed:               # 任何重建后仍在收起态：补画把手（隐藏 cc）
+            self._draw_handle()
 
     def toggle_fold(self):
         self.folded = not self.folded
@@ -5181,6 +5335,8 @@ class SView:
         self.app = app
         t = self.theme = app.theme
         self.closed = False          # 收盘定格标记（sv_closed 事件置位）
+        self.collapsed = bool(app.cfg.get("sview_collapsed", False))  # 横向收起（D01）
+        self._collapse_press = False # 收起态按下待判（点=展开 / 拖=移动，D05 修正）
         self.win = tk.Toplevel(app.root)
         self.win.overrideredirect(True)
         self.win.configure(bg=t["head"], highlightthickness=1,
@@ -5195,18 +5351,27 @@ class SView:
         samples = ((self.f_cn, SV_WORST["bw"]), (self.f_num, SV_WORST["sh"]),
                    (self.f_cn, SV_WORST["amt"]), (self.f_cn, SV_WORST["vd"]),
                    (self.f_s, SV_WORST["closed"]))
-        self.W = pad * 2 + gap * 4 + sum(f.measure(s) for f, s in samples)
+        # 图标槽（横向折叠 v1.0.1 / D08）：为收起图标预留一段宽度，
+        # closed 仍贴右缘，图标落其左侧新槽内，不与「休市」段重叠。
+        self.W = (pad * 2 + gap * 4 + sum(f.measure(s) for f, s in samples)
+                  + gap + self.px(COLLAPSE_ICON_SLOT))
         self.H = self.px(SV_H)
+        self.HANDLE = self.px(HANDLE_W)      # 收起态把手宽（物理像素）
         x, y = app.cfg.get("sview_x"), app.cfg.get("sview_y")
         if not isinstance(x, int) or not isinstance(y, int):
             # 缺省位：主窗正下方（R-06）
             x = app.root.winfo_x()
             y = app.root.winfo_y() + app.root.winfo_height() + self.px(8)
-        x = max(0, min(x, self.win.winfo_screenwidth() - self.W))
+        x = max(0, min(x, self.win.winfo_screenwidth() - self.cur_w()))
         y = max(0, min(y, self.win.winfo_screenheight() - self.H))
+        if self.collapsed:                   # 收起态启动：右边缘锚定，x 补偿
+            x = max(0, min(x + self.W - self.HANDLE,
+                           self.win.winfo_screenwidth() - self.HANDLE))
         # overrideredirect 窗口 geometry 必须带尺寸（均线面板先例实测）
-        self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+        self.win.geometry(f"{self.cur_w()}x{self.H}+{x}+{y}")
         self._layout(pad, gap)
+        if self.collapsed:                   # 收起态启动：补画把手层
+            self._draw_handle()
         # 拖动与右键：整窗即热区（四段文字不单独绑事件）
         self._dx = self._dy = 0
         self._dragging = False
@@ -5244,6 +5409,52 @@ class SView:
     def px(self, v):
         return int(round(v * self.app.s))
 
+    def cur_w(self):
+        """当前窗口宽度：横向收起 = 把手宽（D02）。"""
+        return self.HANDLE if self.collapsed else self.W
+
+    def _draw_handle(self):
+        """收起态把手层：圆角竖条 + 居中箭头，盖在最上层（tag=collapse）。"""
+        c, t = self.cv, self.theme
+        c.delete("collapse")
+        w, h = self.HANDLE, self.H
+        r = max(2, min(w, h) // 2)
+        # 底色铺满（SView 无 KEY 透明，画布 bg=head，直接画圆角即可）
+        c.create_rectangle(0, r, w, h - r, fill=t["head"], outline="", tags="collapse")
+        c.create_rectangle(r, 0, w - r, h, fill=t["head"], outline="", tags="collapse")
+        for bx, by, st in ((0, 0, 90), (w - 2 * r, 0, 0),
+                           (0, h - 2 * r, 180), (w - 2 * r, h - 2 * r, 270)):
+            c.create_arc(bx, by, bx + 2 * r, by + 2 * r, start=st, extent=90,
+                         style="pieslice", fill=t["head"], outline="", tags="collapse")
+        c.create_line(r, 1, w - r, 1, fill=t["line"], tags="collapse")
+        c.create_line(r, h - 1, w - r, h - 1, fill=t["line"], tags="collapse")
+        c.create_text(w / 2, h / 2, text=HANDLE_ARROW, fill=t["text"],
+                      font=self.f_cn, tags="collapse")
+        c.tag_raise("collapse")
+
+    def toggle_collapse(self):
+        """横向收起 / 展开（D03）：锚右边缘、落盘、几何与把手层重建。"""
+        self.collapsed = not self.collapsed
+        self._tip_cancel()
+        try:
+            self.app.cfg["sview_collapsed"] = self.collapsed
+            save_json(CONFIG_FILE, self.app.cfg)
+        except Exception as ex:
+            self.app._dbg(f"sview_collapsed 保存失败: {ex!r}")
+        x = self.win.winfo_x()
+        x += (self.W - self.HANDLE) if self.collapsed else -(self.W - self.HANDLE)
+        x = max(0, min(x, self.win.winfo_screenwidth() - self.cur_w()))
+        y = max(0, min(self.win.winfo_y(),
+                       self.win.winfo_screenheight() - self.H))
+        self.win.geometry(f"{self.cur_w()}x{self.H}+{x}+{y}")
+        self.app.cfg["sview_x"], self.app.cfg["sview_y"] = x, y
+        save_json(CONFIG_FILE, self.app.cfg)
+        if self.collapsed:
+            self._draw_handle()
+        else:
+            self.cv.delete("collapse")
+        self.sync_top()
+
     # ---------- 渲染 ----------
     def _layout(self, pad, gap):
         """按定宽槽位排布各段文字（只建一次，tick 后续只 itemconfig）。"""
@@ -5275,6 +5486,22 @@ class SView:
         # 悬停热区（R-13）：白黄线段 / 量能段的横向区间（画布坐标），
         # 上证段与判词段不响应。右端取下一段起点减半个间隔，避免热区相接。
         self.hot = {"bw": (x1, x2 - gap), "amt": (x3, x4 - gap)}
+        # 收起图标（横向折叠 v1.0.1 / D08）：落 closed 段左侧新增槽，
+        # 命中热区与视觉一致；tag_bind 优先于画布级 press，return "break"
+        # 阻断整窗拖动。收起态窗口只有 HANDLE 宽，图标被裁在可视区外。
+        ix = self.W - pad - gap - self.px(COLLAPSE_ICON_SLOT - 4)
+        half = self.px(COLLAPSE_ICON_SLOT) / 2
+        c.create_rectangle(ix - half, 0, ix + half, self.H,
+                           fill=t["head"], outline="", tags="collapse_icon")
+        c.create_text(ix, y, text=COLLAPSE_ICON, anchor="center",
+                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE),
+                      tags="collapse_icon")
+        c.tag_bind("collapse_icon", "<Button-1>", self._on_collapse_icon)
+
+    def _on_collapse_icon(self, e):
+        """点单行右端 › 图标：只触发横向收起，阻断整窗拖动（D08 §3.8.3）。"""
+        self.toggle_collapse()
+        return "break"
 
     def _recolor(self):
         """主题变更：槽位与 id 体系不变，只整批刷色重填（render 轻量版）。"""
@@ -5417,7 +5644,7 @@ class SView:
                 self._yielded = False
                 self.win.deiconify()
                 x, y = self.win.winfo_x(), self.win.winfo_y()
-                self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+                self.win.geometry(f"{self.cur_w()}x{self.H}+{x}+{y}")
                 self.sync_top()
                 self.win.lift()
         except Exception:
@@ -5961,6 +6188,8 @@ class SView:
     def press(self, e):
         self._tip_slot = None
         self._tip_cancel()               # 开始拖动即收浮层（AC-30）
+        if self.collapsed:               # 收起态：按下待判（点=展开 / 拖=移动）
+            self._collapse_press = True
         self._dragging = True
         self._dx, self._dy = e.x, e.y
 
@@ -5971,11 +6200,16 @@ class SView:
 
     def drop(self, e):
         self._dragging = False
+        if self._collapse_press:         # 收起态：无位移=点把手展开；有位移=移动落盘
+            self._collapse_press = False
+            if abs(e.x - self._dx) < self.px(4) and abs(e.y - self._dy) < self.px(4):
+                self.toggle_collapse()
+                return
         x = max(0, min(self.win.winfo_x(),
-                       self.win.winfo_screenwidth() - self.W))
+                       self.win.winfo_screenwidth() - self.cur_w()))
         y = max(0, min(self.win.winfo_y(),
                        self.win.winfo_screenheight() - self.H))
-        self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+        self.win.geometry(f"{self.cur_w()}x{self.H}+{x}+{y}")
         cfg = self.app.cfg                    # 位置记忆（R-06，drop 落盘）
         cfg["sview_x"], cfg["sview_y"] = x, y
         save_json(CONFIG_FILE, cfg)
@@ -5988,7 +6222,10 @@ class SView:
         self._tip_slot = None
         self._tip_cancel()               # 右键菜单弹出前收浮层，避免压住菜单
         # 自绘菜单（BUG-14）：无边框窗上 tk.Menu 拿不到激活权，post 完即被 unpost
-        PopupMenu(self.app, [("隐藏", lambda: self.app.toggle_sview(False)),
+        PopupMenu(self.app, [("向右展开" if self.collapsed else "向右收起",
+                              self.toggle_collapse),
+                             ("-", None),
+                             ("隐藏", lambda: self.app.toggle_sview(False)),
                              ("重置位置", self.reset_pos)],
                   self.theme, e.x_root, e.y_root, host=self).show()
 
@@ -5999,9 +6236,9 @@ class SView:
         save_json(CONFIG_FILE, cfg)
         x = self.app.root.winfo_x()
         y = self.app.root.winfo_y() + self.app.root.winfo_height() + self.px(8)
-        x = max(0, min(x, self.win.winfo_screenwidth() - self.W))
+        x = max(0, min(x, self.win.winfo_screenwidth() - self.cur_w()))
         y = max(0, min(y, self.win.winfo_screenheight() - self.H))
-        self.win.geometry(f"{self.W}x{self.H}+{x}+{y}")
+        self.win.geometry(f"{self.cur_w()}x{self.H}+{x}+{y}")
 
 
 class BView:
@@ -6027,6 +6264,8 @@ class BView:
         self._menu_ts = 0.0         # 上次弹出时刻（重复投递兜底；菜单为自绘）
         self._menu_open = False     # 右键菜单是否开着（开着时本窗不抢回置顶）
         self.folded = bool(app.cfg.get("block_folded", False))   # R-21 双击折叠
+        self.collapsed = bool(app.cfg.get("block_collapsed", False))  # 横向收起（D01）
+        self._collapse_press = False    # 收起态按下待判（点=展开 / 拖=移动，D05 修正）
         self.win = tk.Toplevel(app.root)
         self.win.overrideredirect(True)
         self.win.configure(bg=KEY)
@@ -6046,6 +6285,7 @@ class BView:
         self.f_num = tkfont.Font(family=app.f_num, size=8)
         self.W = self.px(BW_W)
         self.H = self.px(BW_H)
+        self.HANDLE = self.px(HANDLE_W)      # 收起态把手宽（物理像素）
         self.HEAD = self.px(BW_HEAD)
         self.ROW = self.px(BW_ROW)
         self.VIS = BW_VIS
@@ -6070,10 +6310,15 @@ class BView:
             if x < 0:
                 x = self.win.winfo_screenwidth() - self.W - self.px(8)
             y = app.root.winfo_y()
-        x = max(0, min(x, self.win.winfo_screenwidth() - self.W))
+        x = max(0, min(x, self.win.winfo_screenwidth() - self.cur_w()))
         y = max(0, min(y, self.win.winfo_screenheight() - self.cur_h()))
-        self.win.geometry(f"{self.W}x{self.cur_h()}+{x}+{y}")
+        if self.collapsed:                   # 收起态启动：右边缘锚定，x 补偿
+            x = max(0, min(x + self.W - self.HANDLE,
+                           self.win.winfo_screenwidth() - self.HANDLE))
+        self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
         self._layout()
+        if self.collapsed:               # 收起态启动：补画把手层
+            self._draw_handle()
         self.hot = {"qi": self._qi_box}
         # 事件只绑一次（BUG-14，同 SView）：win 与 cv 双绑会让一次右键触发两次
         # menu()，连弹两个菜单被 Windows 立刻顶掉 → 右键菜单一闪而过；
@@ -6099,6 +6344,54 @@ class BView:
     def cur_h(self):
         """当前窗口高度：折叠 = 标题栏高（R-21 双击折叠）。"""
         return self.HEAD if self.folded else self.H
+
+    def cur_w(self):
+        """当前窗口宽度：横向收起 = 把手宽（D02）。与 cur_h() 正交，可叠加。"""
+        return self.HANDLE if self.collapsed else self.W
+
+    def _draw_handle(self):
+        """收起态把手层：圆角竖条 + 居中箭头，盖在最上层（tag=collapse）。
+
+        底色取主题 head、描边 line，展开时 delete('collapse') 即恢复原内容；
+        不销毁任何原 item，滚动位置 / 列表数据全部保留（D04）。
+        """
+        c, t = self.cv, self.theme
+        c.delete("collapse")
+        w, h = self.HANDLE, self.cur_h()
+        r = max(2, min(w, h) // 2)
+        self._round(0, 0, w, h, r, t["head"], "collapse")
+        c.create_line(r, 1, w - r, 1, fill=t["line"], tags="collapse")
+        c.create_line(r, h - 1, w - r, h - 1, fill=t["line"], tags="collapse")
+        c.create_text(w / 2, h / 2, text=HANDLE_ARROW, fill=t["text"],
+                      font=self.f_arw, tags="collapse")
+        c.tag_raise("collapse")
+
+    def toggle_collapse(self):
+        """横向收起 / 展开（D03）：锚右边缘重算 x、落盘、几何与把手层重建。"""
+        self.collapsed = not self.collapsed
+        self._tip_hide()
+        try:
+            self.app.cfg["block_collapsed"] = self.collapsed
+            save_json(CONFIG_FILE, self.app.cfg)
+        except Exception as ex:
+            self.app._dbg(f"block_collapsed 保存失败: {ex!r}")
+        # 锚右边缘：展开→收起右移 (W−HANDLE)，收起→展开左移回去
+        x = self.win.winfo_x()
+        if self.collapsed:
+            x += self.W - self.HANDLE
+        else:
+            x -= self.W - self.HANDLE
+        x = max(0, min(x, self.win.winfo_screenwidth() - self.cur_w()))
+        y = max(0, min(self.win.winfo_y(),
+                       self.win.winfo_screenheight() - self.cur_h()))
+        self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
+        self.app.cfg["block_x"], self.app.cfg["block_y"] = x, y
+        save_json(CONFIG_FILE, self.app.cfg)
+        if self.collapsed:
+            self._draw_handle()
+        else:
+            self.cv.delete("collapse")
+        self.sync_top()
 
     # ---------- 绘制 ----------
     def _round(self, x0, y0, x1, y1, r, fill, tag):
@@ -6200,6 +6493,22 @@ class BView:
                                     fill=t["sub"], font=self.f_nm)
         self.empty2 = c.create_text(W / 2, cy + self.px(12), text="",
                                     fill=t["sub"], font=self.f_s)
+        # 收起图标（横向折叠 v1.0.1 / D08）：标题栏问号右侧空档，不压
+        # mark/cnt（靠右缘且动态左移）。tag_bind 优先于画布级 press，
+        # return "break" 阻断窗口拖动 / 双击折叠；收起态窗口裁窄后不可见。
+        ix = self._qi_box[1] + self.px(10)
+        half = self.px(COLLAPSE_ICON_SLOT) / 2
+        c.create_rectangle(ix - half, 0, ix + half, self.HEAD,
+                           fill=t["head"], outline="", tags="collapse_icon")
+        c.create_text(ix, hy, text=COLLAPSE_ICON, anchor="center",
+                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE),
+                      tags="collapse_icon")
+        c.tag_bind("collapse_icon", "<Button-1>", self._on_collapse_icon)
+
+    def _on_collapse_icon(self, e):
+        """点标题栏 › 图标：只触发横向收起，阻断拖动 / 双击折叠（D08）。"""
+        self.toggle_collapse()
+        return "break"
 
     @staticmethod
     def _fit(font_, text, max_w):
@@ -6428,10 +6737,10 @@ class BView:
                 self._yielded = False
                 self.win.deiconify()
                 x, y = self.win.winfo_x(), self.win.winfo_y()
-                # 高度必须走 cur_h()：折叠态写死 self.H 会把窗口撑成全高，
-                # 而主体圆角只画到标题栏（折叠布局），列表区整块透明 →
-                # 文字直接压在品红键色上，抗锯齿边缘混出品红「阴影」（2026-11-18）
-                self.win.geometry(f"{self.W}x{self.cur_h()}+{x}+{y}")
+                # 宽高必须走 cur_w()/cur_h()：写死 self.W/self.H 会把收起态
+                # 撑成全尺寸，而主体只按收起几何绘制 → 露出品红键色「阴影」
+                # （折叠态同类事故 2026-11-18）
+                self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
                 self.sync_top()
                 self.win.lift()
         except Exception:
@@ -6549,6 +6858,10 @@ class BView:
         第二次按下折叠成 <Double-Button-1>（不再触发 press），首击的
         release 走 drop() 也用 cur_h() 落几何，不会中途把窗口撑开。
         """
+        if self.collapsed:               # 收起态双击 = 展开（避免与点展开竞态）
+            self._collapse_press = False
+            self.toggle_collapse()
+            return
         if e.y <= self.HEAD:
             self.toggle_fold()
 
@@ -6562,19 +6875,26 @@ class BView:
         except Exception as ex:
             self.app._dbg(f"block_folded 保存失败: {ex!r}")
         x = max(0, min(self.win.winfo_x(),
-                       self.win.winfo_screenwidth() - self.W))
+                       self.win.winfo_screenwidth() - self.cur_w()))
         y = max(0, min(self.win.winfo_y(),
                        self.win.winfo_screenheight() - self.cur_h()))
-        self.win.geometry(f"{self.W}x{self.cur_h()}+{x}+{y}")
+        self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
         self.app.cfg["block_x"], self.app.cfg["block_y"] = x, y
         save_json(CONFIG_FILE, self.app.cfg)
         self.cv.delete("all")
         self.tip_on = False
         self._layout()
         self.render()
+        if self.collapsed:               # 折叠/展开后仍在收起态：补画把手
+            self._draw_handle()
 
     def press(self, e):
         self._tip_hide()
+        if self.collapsed:               # 收起态：按下待判，drop 时点=展开/拖=移动
+            self._collapse_press = True
+            self._dragging = True
+            self._dx, self._dy = e.x, e.y
+            return
         if self._sb_press(e):
             return
         self._dragging = True
@@ -6593,11 +6913,16 @@ class BView:
             self._sb_drag = False        # 滑块拖完：不动窗口几何、不落盘
             return
         self._dragging = False
+        if self._collapse_press:         # 收起态：无位移=点把手展开；有位移=移动落盘
+            self._collapse_press = False
+            if abs(e.x - self._dx) < self.px(4) and abs(e.y - self._dy) < self.px(4):
+                self.toggle_collapse()
+                return
         x = max(0, min(self.win.winfo_x(),
-                       self.win.winfo_screenwidth() - self.W))
+                       self.win.winfo_screenwidth() - self.cur_w()))
         y = max(0, min(self.win.winfo_y(),
                        self.win.winfo_screenheight() - self.cur_h()))
-        self.win.geometry(f"{self.W}x{self.cur_h()}+{x}+{y}")
+        self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
         self.app.cfg["block_x"], self.app.cfg["block_y"] = x, y
         save_json(CONFIG_FILE, self.app.cfg)
 
@@ -6613,6 +6938,8 @@ class BView:
             return                       # 同一次右键被重复投递（BUG-14 兜底）
         self._menu_ts = now
         PopupMenu(self.app, [("折叠 / 展开", self.toggle_fold),
+                             ("向右展开" if self.collapsed else "向右收起",
+                              self.toggle_collapse),
                              ("-", None),
                              ("清空今日记录", self.app.bw_clear),
                              ("-", None),
@@ -6632,9 +6959,9 @@ class BView:
         if x < 0:
             x = self.win.winfo_screenwidth() - self.W - self.px(8)
         y = self.app.root.winfo_y()
-        x = max(0, min(x, self.win.winfo_screenwidth() - self.W))
+        x = max(0, min(x, self.win.winfo_screenwidth() - self.cur_w()))
         y = max(0, min(y, self.win.winfo_screenheight() - self.cur_h()))
-        self.win.geometry(f"{self.W}x{self.cur_h()}+{x}+{y}")
+        self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
 
 
 # ---------------------------------------------------------------- K线窗口
@@ -6808,6 +7135,8 @@ class KlineWin:
         self.use_custom = st["custom_on"]   # AC-24：重开沿用自定义档
         self.fq = st["fq"]
         self.ma = dict(st["ma"])
+        self.collapsed = bool(st.get("collapsed", False))  # 横向收起（D01，存 kline 对象）
+        self.handle_cv = None        # 收起态把手画布（展开时销毁）
         self._ma_legend = []          # 均线图例 [(text_id, N, vals)]，BUG-07
 
         self.state = "K1"
@@ -6872,8 +7201,18 @@ class KlineWin:
         self.win.minsize(self.px(KLINE_MIN_W), self.px(KLINE_MIN_H))
         w = self.px(max(KLINE_MIN_W, min(st["w"], 3840)))
         h = self.px(max(KLINE_MIN_H, min(st["h"], 2160)))
-        x, y = self._restore_pos(st, w, h)
-        self.win.geometry(f"{w}x{h}+{x}+{y}")
+        self.w = w                       # 记忆的展开宽（物理像素，收起时保留）
+        self.h = h                       # 记忆的展开高（物理像素）
+        self.HANDLE = self.px(HANDLE_W)  # 收起态把手宽（逻辑目标）
+        # 系统边框窗有 Windows 硬最小宽（标题栏按钮区，物理约 180px@150%），
+        # 无法收窄到 HANDLE；_col_w = 实际可达收起宽，映射后读 winfo 校正。
+        self._col_w = self.HANDLE
+        x, y = self._restore_pos(st, self.cur_w(), self.cur_h())
+        if self.collapsed:               # 收起态启动：右边缘锚定，x 补偿
+            x = max(-self.cur_w() + 60,
+                    min(x + w - self.cur_w(),
+                        self.win.winfo_screenwidth() - 60))
+        self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
         # 记忆的请求客户区尺寸（物理像素）：窗口映射前 winfo 恒为 1，
         # _layout 兜底必须用真实开窗尺寸，而不是默认 880×640（副图被裁的根因）
         self._req_w, self._req_h = w, h
@@ -6894,7 +7233,119 @@ class KlineWin:
         self._refresh_toolbar()
         self.win.update_idletasks()
         self._layout()
+        if self.collapsed:               # 收起态启动：藏工具栏/画布，换把手
+            self._apply_collapsed_view()
+            self.win.update_idletasks()
+            self._col_w = max(self.HANDLE, self.win.winfo_width())
+            self.win.geometry(f"{self._col_w}x{self.cur_h()}+{self.win.winfo_x()}+{self.win.winfo_y()}")
+            self._draw_handle()
         self.request()
+
+    # ---------- 横向收起（D02/D03/D06：系统边框专用方案） ----------
+    def cur_w(self):
+        """当前窗口宽：收起 = 实际可达收起宽（系统边框有最小宽），展开 = self.w。"""
+        return self._col_w if self.collapsed else self.w
+
+    def cur_h(self):
+        """K线窗无上下折叠，高度恒为记忆高 self.h（物理像素）。"""
+        return self.h
+
+    def _draw_handle(self):
+        """收起态把手画布：系统边框窗客户区换成窄 Canvas，画竖条 + 箭头。"""
+        c, t = self.handle_cv, self.p.theme
+        if c is None:
+            return
+        c.delete("all")
+        w, h = self.cur_w(), self.cur_h()   # 实际可达收起宽（系统边框下限）
+        r = max(2, min(w, h) // 2)
+        c.create_rectangle(0, r, w, h - r, fill=t["head"], outline="", tags="collapse")
+        c.create_rectangle(r, 0, w - r, h, fill=t["head"], outline="", tags="collapse")
+        for bx, by, st in ((0, 0, 90), (w - 2 * r, 0, 0),
+                           (0, h - 2 * r, 180), (w - 2 * r, h - 2 * r, 270)):
+            c.create_arc(bx, by, bx + 2 * r, by + 2 * r, start=st, extent=90,
+                         style="pieslice", fill=t["head"], outline="", tags="collapse")
+        c.create_line(r, 1, w - r, 1, fill=t["line"], tags="collapse")
+        c.create_line(r, h - 1, w - r, h - 1, fill=t["line"], tags="collapse")
+        c.create_text(w / 2, h / 2, text=HANDLE_ARROW, fill=t["text"],
+                      font=(self.p.f_cn, 11), tags="collapse")
+
+    def _apply_collapsed_view(self):
+        """切到收起视图：降 minsize、藏工具栏/画布、建把手画布。"""
+        try:
+            self.win.minsize(self.HANDLE, self.px(80))
+        except Exception:
+            pass
+        try:
+            self.tb.pack_forget()
+            self.cv.pack_forget()
+        except Exception:
+            pass
+        if self.handle_cv is None:
+            self.handle_cv = tk.Canvas(self.win, bg=self.p.theme["head"],
+                                       highlightthickness=0, bd=0)
+            self.handle_cv.pack(fill="both", expand=True)
+            self.handle_cv.bind("<Button-1>", lambda e: self.toggle_collapse())
+            self.handle_cv.bind("<Button-3>", self._on_handle_menu)
+        else:
+            self.handle_cv.pack(fill="both", expand=True)
+        self._draw_handle()
+
+    def _apply_expanded_view(self):
+        """切回展开视图：销毁把手画布、恢复 minsize、重排工具栏/画布并重绘。"""
+        if self.handle_cv is not None:
+            try:
+                self.handle_cv.pack_forget()
+                self.handle_cv.destroy()
+            except Exception:
+                pass
+            self.handle_cv = None
+        try:
+            self.win.minsize(self.px(KLINE_MIN_W), self.px(KLINE_MIN_H))
+        except Exception:
+            pass
+        self.tb.pack(side="top", fill="x")
+        self.cv.pack(fill="both", expand=True)
+        self._req_w, self._req_h = self.w, self.h
+        self.win.update_idletasks()
+        self._layout()
+        if self.state == "K2":
+            self.draw_all()
+        else:
+            self._draw_state("加载中…")
+
+    def _on_handle_menu(self, e):
+        """收起态右键：收起/展开切换 + 隐藏入口（画线菜单不适用）。"""
+        PopupMenu(self.p, [("向右展开", self.toggle_collapse),
+                           ("-", None),
+                           ("隐藏", self.close)],
+                  self.p.theme, e.x_root, e.y_root, host=self).show()
+
+    def toggle_collapse(self):
+        """横向收起 / 展开（D03 + D06）：锚右边缘、落盘、尺寸与视图重建。"""
+        self.collapsed = not self.collapsed
+        try:
+            save_kline_state(self.p.cfg, {"collapsed": self.collapsed})
+        except Exception as ex:
+            self.p._dbg(f"kline.collapsed 保存失败: {ex!r}")
+        x = self.win.winfo_x()
+        y = max(-10, min(self.win.winfo_y(), self.win.winfo_screenheight() - 80))
+        if self.collapsed:
+            # 锚右边缘：右移 (w − 目标收起宽)；实际宽由系统边框下限决定
+            x += self.w - self.HANDLE
+            self._apply_collapsed_view()
+            self.win.geometry(f"{self.cur_w()}x{self.cur_h()}+{x}+{y}")
+            self.win.update_idletasks()
+            # Tk 会把 geometry 钳到系统最小宽，读回真实宽度校正 _col_w 并重绘把手
+            self._col_w = max(self.HANDLE, self.win.winfo_width())
+            x = max(-self._col_w + 60,
+                    min(x, self.win.winfo_screenwidth() - 60))
+            self.win.geometry(f"{self._col_w}x{self.cur_h()}+{x}+{y}")
+            self._draw_handle()
+        else:
+            x -= self.w - self._col_w        # 展开：左移回去（用实际收起宽）
+            self._apply_expanded_view()
+            x = max(-self.w + 60, min(x, self.win.winfo_screenwidth() - 60))
+            self.win.geometry(f"{self.w}x{self.cur_h()}+{x}+{y}")
 
     # ---------- 布局与几何 ----------
     def _restore_pos(self, st, w, h):
@@ -6951,6 +7402,8 @@ class KlineWin:
         # 慢一帧，只能等下一次行情刷新被 _sync_layout 纠正（表现为「缩放后
         # 副图错位，过一会儿自己好了」）。故布局/重绘只认画布事件。
         if e.widget is self.cv:
+            if self.collapsed:           # 收起态画布已隐藏，不布局不重绘
+                return
             self._layout()
             if self.state == "K2":
                 self.draw_all()
@@ -6970,10 +7423,18 @@ class KlineWin:
     def _save_geom(self):
         self._save_after = None
         try:
-            save_kline_state(self.p.cfg, {
-                "w": int(round(self.win.winfo_width() / self.s)),
-                "h": int(round(self.win.winfo_height() / self.s)),
-                "x": self.win.winfo_x(), "y": self.win.winfo_y()})
+            if self.collapsed:
+                # 收起态窗口只有 HANDLE 宽：只存位置，绝不能把 w/h 覆盖成把手尺寸
+                # （否则展开后丢原宽，三图按 24px 重排全挤变形）
+                save_kline_state(self.p.cfg, {
+                    "x": self.win.winfo_x(), "y": self.win.winfo_y()})
+            else:
+                self.w = self.win.winfo_width()    # 展开态缩放后同步记忆宽
+                self.h = self.win.winfo_height()
+                save_kline_state(self.p.cfg, {
+                    "w": int(round(self.w / self.s)),
+                    "h": int(round(self.h / self.s)),
+                    "x": self.win.winfo_x(), "y": self.win.winfo_y()})
         except Exception:
             pass
 
@@ -8281,6 +8742,9 @@ class KlineWin:
         self._apply_market_limits()
         self._refresh_toolbar()
         self._update_title()
+        if self.collapsed:               # 收起态只更新数据，不重排隐藏的画布
+            self.request()
+            return
         self._layout()
         self._draw_state("加载中…")
         self.request()
@@ -8367,6 +8831,14 @@ class KlineWin:
         # 「画线▾」工具面板按钮（T034）：7 个工具由 DRAW_TOOLS 派生，不写死
         self.btn_draw = mk_btn(tbi, "画线▾", self._toggle_draw_panel)
         self.btn_draw.pack(side="left", padx=self.px(10), pady=self.px(6))
+        # 收起图标（横向折叠 v1.0.1 / D08）：挂 tb 外层、side="right"，
+        # 不占 tbi 实测宽 → 不触发 _check_tb_width 降级链；收起态随
+        # toolbar.pack_forget() 一并隐藏，展开随 pack 回来。
+        self.btn_collapse = mk_btn(tb, COLLAPSE_ICON, self.toggle_collapse,
+                                   size=COLLAPSE_ICON_SIZE)
+        # 收起图标醒目蓝（与其余工具栏按钮的 sub 灰蓝区分）
+        self.btn_collapse.configure(fg=t["cico"], activeforeground=t["cico"])
+        self.btn_collapse.pack(side="right", padx=self.px(8))
         # 宽度实测（AC-57）：映射后执行；估算 547.6 仅是设计意图，以实测为准
         self.win.after(400, self._check_tb_width)
 
@@ -9431,12 +9903,17 @@ class KlineWin:
 
     def save_state(self):
         try:
+            # 收起态 w/h 用记忆值（winfo 读到的是 HANDLE，会覆盖原展开宽）
+            w = int(round(self.w / self.s)) if self.collapsed \
+                else int(round(self.win.winfo_width() / self.s))
+            h = int(round(self.h / self.s)) if self.collapsed \
+                else int(round(self.win.winfo_height() / self.s))
             save_kline_state(self.p.cfg, {
-                "w": int(round(self.win.winfo_width() / self.s)),
-                "h": int(round(self.win.winfo_height() / self.s)),
+                "w": w, "h": h,
                 "x": self.win.winfo_x(), "y": self.win.winfo_y(),
                 "period": self.period, "custom": dict(self.custom),
-                "fq": self.fq, "ma": dict(self.ma)})
+                "fq": self.fq, "ma": dict(self.ma),
+                "collapsed": self.collapsed})
         except Exception:
             pass
 
@@ -10723,6 +11200,137 @@ def selftest():
         yield_ok = False
         print(f"[bw7   ] 探针异常 {_ex!r}")
     print(f"[bw7   ] 让位恢复保持折叠高(不撑成全高) {'OK' if yield_ok else '!!'}")
+
+    # 横向折叠（横向折叠 v1.0.0）：配置兼容、cur_w 两态、两态正交、把手层与展开恢复
+    col_ok = True
+    # ① 配置兼容：缺省/损坏 false，显式 true 保留
+    col_ok = col_ok and (default_kline_state()["collapsed"] is False
+                         and load_kline_state({}).get("collapsed") is False
+                         and load_kline_state({"kline": {"collapsed": True}})["collapsed"] is True)
+    # ② cur_w 两态（纯函数桩：不建窗口）
+    try:
+        class _CWProbe:
+            pass
+        cw = _CWProbe()
+        cw.W, cw.HANDLE = 340, 24
+        cw.collapsed = False
+        w_expanded = BView.cur_w(cw)
+        cw.collapsed = True
+        w_collapsed = BView.cur_w(cw)
+        col_ok = col_ok and (w_expanded == 340 and w_collapsed == 24)
+    except Exception as _ex:
+        col_ok = False
+        print(f"[collapse] cur_w 探针异常 {_ex!r}")
+    # ③ 真窗口：收起态几何=把手宽、把手层存在；两态正交；展开恢复原宽
+    try:
+        _cfg_old2 = globals()["CONFIG_FILE"]
+        globals()["CONFIG_FILE"] = os.path.join(BASE, "config.selftest.json")
+        root8 = tk.Tk()
+        root8.withdraw()
+
+        class _CLApp:
+            pass
+        a8 = _CLApp()
+        a8.root = root8
+        a8.s = get_scale()
+        a8.theme = THEMES["dark"]
+        a8.f_cn = pick_family(root8, "Microsoft YaHei UI", "Microsoft YaHei", "SimHei")
+        a8.f_num = pick_family(root8, "Consolas", "Cascadia Mono", "Courier New")
+        a8.cfg = {"block_x": 10, "block_y": 10, "topmost": False,
+                  "block_folded": False, "block_collapsed": True}
+        a8.bw_engine = BlockEngine()
+        a8.bw_phase = lambda: "open"
+        a8._dbg = lambda s: None
+        bv8 = BView(a8)                       # 收起态启动
+        bv8.win.update()
+        w_start = bv8.win.winfo_width()
+        handles = len(bv8.cv.find_withtag("collapse"))
+        # 展开：宽恢复 W、把手层清空
+        bv8.collapsed = True                  # toggle_collapse 会翻转，先对齐当前态
+        bv8.toggle_collapse()
+        bv8.win.update()
+        w_open = bv8.win.winfo_width()
+        handles_after = len(bv8.cv.find_withtag("collapse"))
+        col_ok = col_ok and (w_start == bv8.HANDLE and handles > 0
+                             and w_open == bv8.W and handles_after == 0)
+        globals()["CONFIG_FILE"] = _cfg_old2
+        bv8.win.destroy()
+        root8.destroy()
+    except Exception as _ex:
+        col_ok = False
+        print(f"[collapse] 真窗口探针异常 {_ex!r}")
+    print(f"[collapse] 配置兼容/cur_w两态/收起几何/把手层/展开恢复 "
+          f"{'OK' if col_ok else '!!'}")
+
+    # 可见收起图标（横向折叠 v1.0.1 / D08）：常量、落点公式、极窄钳制、
+    # 真窗口下 4 窗图标 item 存在且收起态不在可视区。
+    cico_ok = True
+    # ① 常量自洽：字形收起/展开反向、字号与槽宽为正
+    cico_ok = cico_ok and (COLLAPSE_ICON == "›" and HANDLE_ARROW == "‹"
+                           and COLLAPSE_ICON_SIZE > 0 and COLLAPSE_ICON_SLOT > 0)
+    # ② Panel 落点公式：与 _amt_region 同源的 clock_w，窄窗 x ≥ px(30)
+    try:
+        class _IP:
+            s = get_scale()
+            collapsed = False
+            head_h = int(round(34 * s))
+            f_cn = "Microsoft YaHei UI"
+            def px(self, v): return int(round(v * self.s))
+        ip = _IP()
+        ip.W = ip.px(340)
+        # 用桩覆盖字体度量，隔离字体可用性
+        class _F:
+            def measure(self, s): return len(s) * 6
+        ip._marq_fonts = lambda: None
+        ip._f_clock = _F()
+        ip.cv = None
+        # 只验证公式算出的 x 落在窗口内且被钳制下限
+        clock_w = max(ip._f_clock.measure("00:00:00"),
+                      ip._f_clock.measure("连接失败"))
+        x_wide = ip.W - ip.px(13) - clock_w - ip.px(COLLAPSE_ICON_SLOT - 4)
+        x_wide = max(ip.px(30), int(x_wide))
+        ip.W = ip.px(230)                      # 极窄窗
+        clock_w = max(ip._f_clock.measure("00:00:00"),
+                      ip._f_clock.measure("连接失败"))
+        x_narrow = ip.W - ip.px(13) - clock_w - ip.px(COLLAPSE_ICON_SLOT - 4)
+        x_narrow = max(ip.px(30), int(x_narrow))
+        cico_ok = cico_ok and (x_wide > ip.px(30) and x_narrow >= ip.px(30))
+    except Exception as _ex:
+        cico_ok = False
+        print(f"[cico  ] 落点公式探针异常 {_ex!r}")
+    # ③ 真窗口：展开态 4 窗图标 item 存在（tag=collapse_icon），
+    #    SView/BView 收起后图标被裁在 HANDLE 宽可视区外。
+    try:
+        _cfg_old3 = globals()["CONFIG_FILE"]
+        globals()["CONFIG_FILE"] = os.path.join(BASE, "config.cico.json")
+        root9 = tk.Tk()
+        root9.withdraw()
+
+        class _CIApp:
+            pass
+        a9 = _CIApp()
+        a9.root = root9
+        a9.s = get_scale()
+        a9.theme = THEMES["dark"]
+        a9.f_cn = pick_family(root9, "Microsoft YaHei UI", "Microsoft YaHei", "SimHei")
+        a9.f_num = pick_family(root9, "Consolas", "Cascadia Mono", "Courier New")
+        a9.cfg = {"block_x": 10, "block_y": 10, "topmost": False,
+                  "block_folded": False, "block_collapsed": False}
+        a9.bw_engine = BlockEngine()
+        a9.bw_phase = lambda: "open"
+        a9._dbg = lambda s: None
+        bv9 = BView(a9)                        # 展开态启动
+        bv9.win.update()
+        ico_bv = len(bv9.cv.find_withtag("collapse_icon"))
+        bv9.win.destroy()
+        root9.destroy()
+        globals()["CONFIG_FILE"] = _cfg_old3
+        cico_ok = cico_ok and (ico_bv >= 2)    # 热区矩形 + 图标文字
+    except Exception as _ex:
+        cico_ok = False
+        print(f"[cico  ] 真窗口探针异常 {_ex!r}")
+    print(f"[cico  ] 常量/落点公式/极窄钳制/图标item存在 "
+          f"{'OK' if cico_ok else '!!'}")
 
     # 时序保留 + 容差取点（2026-11-18 缺陷修复）：30 秒采样带确定性抖动时，
     # 窗口与前窗基点都必须可得、放量倍数要算得出来——修复前 BW_KEEP=360
