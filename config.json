@@ -60,8 +60,19 @@
           "mark": true
         },
         {
-          "code": "sz000027",
-          "alias": "深圳能源"
+          "code": "sh600089",
+          "alias": "特变电工",
+          "mark": true
+        },
+        {
+          "code": "sh600438",
+          "alias": "通威股份",
+          "mark": true
+        },
+        {
+          "code": "sz000725",
+          "alias": "京东方A",
+          "mark": true
         },
         {
           "code": "sz399809",
@@ -84,6 +95,11 @@
           "mark": true
         },
         {
+          "code": "sh513330",
+          "alias": "恒生互联网ETF华夏",
+          "mark": true
+        },
+        {
           "code": "sz159633",
           "alias": "中证1000ETF易方达"
         },
@@ -96,9 +112,17 @@
           "alias": "中证2000ETF南方"
         },
         {
-          "code": "sh513330",
-          "alias": "恒生互联网ETF华夏",
+          "code": "sz000027",
+          "alias": "深圳能源"
+        },
+        {
+          "code": "sz300085",
+          "alias": "银之杰",
           "mark": true
+        },
+        {
+          "code": "sh688525",
+          "alias": "佰维存储"
         },
         {
           "code": "sz159915",
@@ -170,10 +194,6 @@
           "mark": true
         },
         {
-          "code": "sh600438",
-          "alias": "通威股份"
-        },
-        {
           "code": "sh601375",
           "alias": "中原证券"
         },
@@ -228,6 +248,11 @@
           "code": "sh512800",
           "alias": "银行ETF华宝",
           "mark": true
+        },
+        {
+          "code": "sz159852",
+          "alias": "软件ETF嘉实",
+          "mark": true
         }
       ]
     }
@@ -250,8 +275,8 @@
   "show_amount": true,
   "drawings": {},
   "kline": {
-    "w": 1707,
-    "h": 996,
+    "w": 987,
+    "h": 565,
     "period": "day",
     "custom": {
       "n": 45,
@@ -267,16 +292,18 @@
       "ma120": true,
       "ma250": true
     },
-    "x": -11,
-    "y": -11
+    "x": 594,
+    "y": 407
   },
   "page_size": 20,
   "sview_on": true,
-  "sview_x": 1948,
-  "sview_y": 1481,
+  "sview_x": 2524,
+  "sview_y": 1471,
   "folded": true,
   "block_on": false,
-  "block_x": 2050,
-  "block_y": 799,
-  "block_folded": false
+  "block_x": 2047,
+  "block_y": 970,
+  "block_folded": true,
+  "main_collapsed": false,
+  "sview_collapsed": true
 }
