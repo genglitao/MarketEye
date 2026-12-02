@@ -5,7 +5,7 @@
   "topmost": true,
   "trading_refresh": 5,
   "idle_refresh": 60,
-  "width": 334,
+  "width": 337,
   "max_height": 460,
   "groups": [
     {
@@ -298,7 +298,7 @@
   "page_size": 20,
   "sview_on": true,
   "sview_x": 2524,
-  "sview_y": 1471,
+  "sview_y": 1485,
   "folded": true,
   "block_on": false,
   "block_x": 2047,
