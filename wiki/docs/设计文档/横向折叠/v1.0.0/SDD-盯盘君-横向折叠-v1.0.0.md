@@ -20,6 +20,7 @@
 | v1.0.0 | 2026-12-01 | - | 新增 | — | 4 个悬浮窗（Panel/SView/BView/KlineWin）新增横向收起：统一 `cur_w()` 宽度出口（收起 = 把手宽，展开 = 原宽）+ `collapsed` 布尔状态 + `toggle_collapse()`（锚右边缘、落盘、几何/绘制重建）+ 收起态把手层（竖条 + 箭头，点击展开）；与既有上下折叠并存且可叠加；每窗独立配置键、旧配置兼容；KlineWin 因系统边框 + minsize + 画布随宽重算采用专用方案。D01~D07、T001~T008 |
 | v1.0.1 | 2026-12-01 | - | 编码修正 / 需求补充 | §3.5 D05、§3.6 D06、§3.8 D08、§3.9、§4、§7 | ① D05 原写「press 短路直接展开」与 AC-16「收起态可拖动」在 Button-1 上冲突，改为 **drop 判位移**：按下记 `_collapse_press`，松手无位移（<4px）才展开、有位移则落盘位置，两需求兼顾；双击收起态直接展开避免竞态。② D06 系统边框窗有 Windows 硬最小宽（150% DPI 下约 180 物理 px），无法收窄到 HANDLE=36，改用 `_col_w` = max(HANDLE, 映射后 winfo 实测宽) 作实际收起宽，把手按实际宽绘制、x 补偿按实际宽，行为一致仅视觉稍宽。③ 主窗 cc 是 create_window 独立子画布，tag_raise 提不动，收起态须 `itemconfigure(cc_win, state="hidden")` 否则行名透出把手。④ 新增 D08「可见收起图标入口」回应 PRD R-08/F-02：展开态 4 窗各显示一个 `›` 图标（主窗占标题栏最右 padding、BView 占问号右侧空区、SView 定宽加槽让位 closed、K线窗工具栏右端 tk.Button），点击执行 `toggle_collapse()`，收起态隐藏；自绘三窗以 `tag_bind("cico", …)` + `return "break"` 命中，不与拖动 / 双击折叠冲突；幂等绘制在 `_draw_masks()` 之后 `tag_raise`，缩放实时跟随。T009~T012、AC-17/18。 |
 | v1.0.1 | 2026-12-01 | - | 编码修正（配色） | §3.8.1 D08、§3.8.4、§7 | 图标原用 `t["sub"]` 灰蓝（#7E8BA1），深色标题栏上对比度太低、用户反馈「太不明显」。改为主题新增 `cico` 键亮蓝（深 #5B9EFF / 浅 #1F6FEB），与涨跌红绿、重点标记琥珀区分；SView/BView 图标字号由 `f_s`(7) 统一到 `COLLAPSE_ICON_SIZE`(11) 与大窗一致；K线窗按钮 `configure(fg/activeforeground=cico)`。自检 `[cico]`、冒烟 `smoke_cico.py` 仍全过，4 窗图标截图目视确认醒目。 |
+| v1.0.1 | 2026-12-02 | - | 编码修正（遮挡+放大加粗） | §3.8.1 D08、§3.8.3、§3.8.4、§4、§7 | 用户反馈两问题：①主窗量能数字（238/↓-62）被 `›` 遮挡——根因是图标落点 `W−13−clock_w−(SLOT−4)` 落在量能右缘 `arx=W−13−clock_w−AMT_GAP_CLOCK` 内侧约 8px，图标热区压住数字尾部。改为 `_amt_region()` 的 `arx` 先让出 `px(COLLAPSE_ICON_SLOT)`、图标中心改 `W−13−clock_w−AMT_GAP_CLOCK−SLOT/2` 居中于新空档；实测 region 245→218 仍 L1 不降级，图标文字 bbox 377~390 与量能右缘 371 留 6px 净空。②图标不够醒目——字号 11→15、新增 `COLLAPSE_ICON_WEIGHT="bold"`、配色亮蓝→荧光青（深 #00D8FF / 浅 #00809C）。selftest `[cico]` 断言同步（字号≥15/加粗/新落点公式），冒烟 19 项全过，真实窄窗 337 逻辑像素截图目视确认量能完整、图标醒目不遮挡。 |
 
 ### 1.3 技术选型
 
@@ -185,8 +186,8 @@ KlineWin 是系统边框窗口，`minsize(px(640), px(480))`（`ticker.pyw:6872`
 
 #### 3.8.1 常量与绘制约定
 
-- 文件头新增常量：`COLLAPSE_ICON = "›"`（图标字形，Unicode U+203A）、`COLLAPSE_ICON_SIZE = 11`（字号逻辑像素，走 `px()` 放大）、`COLLAPSE_ICON_SLOT = 18`（图标占宽 + 右留白，逻辑像素）。
-- 颜色取主题 `t["cico"]`（亮蓝：深 #5B9EFF / 浅 #1F6FEB；与涨跌红绿、重点标记琥珀区分，深色标题栏上醒目）。原设计用 `t["sub"]` 灰蓝，用户 2026-12-01 反馈「太不明显」后改，新增 `cico` 主题键。
+- 文件头新增常量：`COLLAPSE_ICON = "›"`（图标字形，Unicode U+203A）、`COLLAPSE_ICON_SIZE = 15`（字号点数，2026-12-02 由 11 放大）、`COLLAPSE_ICON_WEIGHT = "bold"`（加粗，2026-12-02）、`COLLAPSE_ICON_SLOT = 18`（图标占宽 + 右留白，逻辑像素）。
+- 颜色取主题 `t["cico"]`（荧光青：深 #00D8FF / 浅 #00809C；与涨跌红绿、重点标记琥珀区分，深色标题栏上最醒目）。原设计用 `t["sub"]` 灰蓝→亮蓝（2026-12-01）→荧光青+放大加粗（2026-12-02 用户两次反馈「不够明显」），`cico` 主题键沿用。
 - 图标文字用 canvas `create_text`，统一打 tag `collapse_icon`；自绘三窗的命中热区用同 tag 的透明 `create_rectangle`（`fill=t["head"]` 与标题栏同色、`outline=""`、`stipple` 不用），保证命中区与视觉一致。
 - 图标方向与把手反向自洽：展开态 `›`（向右收起）、收起态把手 `‹`（向左展开，既有 `HANDLE_ARROW`）。
 
@@ -194,7 +195,7 @@ KlineWin 是系统边框窗口，`minsize(px(640), px(480))`（`ticker.pyw:6872`
 
 | 窗口 | 方法 | 落点坐标（画布单位） | 显隐 |
 | --- | --- | --- | --- |
-| Panel | 新增 `Panel._draw_collapse_icon()` | `x = self.W − self.px(13) − clock_w − self.px(COLLAPSE_ICON_SLOT − 4)`、`y = self.head_h/2`；`clock_w` 复用 `_amt_region()` 同源测量 | `build()` 内在 `_draw_masks()` 之后调用；收起态 `build()` 走早返回分支不画 |
+| Panel | 新增 `Panel._draw_collapse_icon()` | `x = self.W − self.px(13) − clock_w − self.px(AMT_GAP_CLOCK) − self.px(COLLAPSE_ICON_SLOT)/2`、`y = self.head_h/2`；`clock_w` 复用 `_amt_region()` 同源测量。2026-12-02 前为 `−px(SLOT−4)`，落在量能块内侧压住数字，改为量能右缘先让出 SLOT、图标居中新空档（同步改 `_amt_region()` 的 `arx` 减 `px(SLOT)`） | `build()` 内在 `_draw_masks()` 之后调用；收起态 `build()` 走早返回分支不画 |
 | SView | 在 `_layout()` 加图标 item | `x = self.W − pad − self.px(COLLAPSE_ICON_SLOT − 4)`、`y = self.H//2`；`self.W` 计算式加 `pad + px(COLLAPSE_ICON_SLOT)` 一段 | 收起态窗口只有 `HANDLE` 宽，图标被裁掉；`_draw_handle()` 已隐藏原内容 |
 | BView | 新增 `BView._draw_collapse_icon()` | `x = self._qi_box[1] + self.px(10)`、`y = self.HEAD/2` | `build_items()` 末尾调用；收起态仍画在标题栏但窗口裁窄后不可见，命中在收起态被 `press` 短路吞掉 |
 | KlineWin | `_build_toolbar()` 加 `tk.Button` | `pack(side="right", padx=px(6))` 挂 `tb`（非 `tbi`） | 收起态 `toolbar.pack_forget()` 随之隐藏；展开态 `pack` 回来 |
@@ -277,5 +278,5 @@ KlineWin 是系统边框窗口，`minsize(px(640), px(480))`（`ticker.pyw:6872`
 | AC-13 各窗独立 | D01：四键独立 |
 | AC-14~AC-15 持久化 / 旧配置兼容 | D01：落盘 + 缺省 false |
 | AC-16 收起态可拖动 | D05/D07：拖动用 `cur_w()×cur_h()` |
-| AC-17 图标可见 / 随主题 / 4 窗落点 | D08：4 窗各画 `›`，`t["cico"]` 亮蓝醒目，落点避让既有元素（§2.1 落点表） |
+| AC-17 图标可见 / 随主题 / 4 窗落点 | D08：4 窗各画 `›`（15pt 加粗），`t["cico"]` 荧光青醒目，落点避让既有元素（§2.1 落点表；主窗量能右缘让出 SLOT 防遮挡，2026-12-02） |
 | AC-18 点图标收起、不触发拖动 / 双击 / 行点击、收起态隐藏 | D08.3：`tag_bind("collapse_icon", "<Button-1>", …)` + `return "break"`；收起态图标裁出可视区 / 隐藏 |

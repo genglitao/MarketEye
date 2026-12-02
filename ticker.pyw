@@ -57,7 +57,8 @@ HANDLE_ARROW = "‹"          # 收起态箭头：指向「展开后窗口铺开
 # 展开态可见收起图标（横向折叠 v1.0.1 / D08）：4 窗标题栏/工具栏右侧各一个 ›，
 # 点击即向右收起，比右键菜单更顺手；收起态隐藏，由竖条把手的 ‹ 接管展开。
 COLLAPSE_ICON = "›"         # U+203A，与 HANDLE_ARROW 方向自洽（展开→收起朝右）
-COLLAPSE_ICON_SIZE = 11     # 字号（点数，随系统 DPI；不走 px 二次缩放）
+COLLAPSE_ICON_SIZE = 15     # 字号（点数，随系统 DPI；不走 px 二次缩放）——2026-12-02 放大加粗
+COLLAPSE_ICON_WEIGHT = "bold"  # 粗体，提升标题栏辨识度（2026-12-02）
 COLLAPSE_ICON_SLOT = 18     # 图标占宽 + 右留白（逻辑像素，走 px()）
 
 THEMES = {
@@ -68,9 +69,9 @@ THEMES = {
         "bar": "#9AA8C0",
         # 重点标记名称强调色（琥珀）：只用于标记行的名称与 ★，不动涨跌配色
         "accent": "#F5A623",
-        # 收起图标色（横向折叠 v1.0.1）：亮蓝，与涨跌红绿/重点琥珀区分，
-        # 在深色标题栏上醒目；sub 灰蓝对比度太低（用户 2026-12-01 反馈）
-        "cico": "#5B9EFF",
+        # 收起图标色（横向折叠 v1.0.1）：荧光青，与涨跌红绿/重点琥珀区分，
+        # 深色标题栏上最醒目；sub 灰蓝/亮蓝对比度不足（用户 2026-12-01/02 反馈）
+        "cico": "#00D8FF",
         # 菜单 hover 高亮（BUG-13）：必须跟主题走，硬编码深蓝在浅色主题下突兀
         "sel": "#3B4A63", "sel_fg": "#FFFFFF",
     },
@@ -80,7 +81,8 @@ THEMES = {
         "up": "#E5484D", "down": "#0E9F5E", "flat": "#7A8699",
         "bar": "#9AA8C0",
         "accent": "#B7791F",
-        "cico": "#1F6FEB",
+        # 收起图标色：浅色主题用深青，保证在浅灰标题栏上有足够对比度
+        "cico": "#00809C",
         "sel": "#D6E2F7", "sel_fg": "#1A2233",
     },
 }
@@ -2451,7 +2453,10 @@ class Panel:
         alx = (self.px(27) + self._f_title.measure(self.cfg.get("title", "盯盘君"))
                + self.px(MARQ_GAP_L))
         clock_w = max(self._f_clock.measure("00:00:00"), self._f_clock.measure("连接失败"))
-        arx = self.W - self.px(13) - clock_w - self.px(AMT_GAP_CLOCK)
+        # 量能右缘为收起图标让出一个 SLOT（2026-12-02 遮挡修复）：
+        # 图标居中于 [arx, 时钟左缘] 的新空档，不再压在量能数字上。
+        arx = (self.W - self.px(13) - clock_w - self.px(AMT_GAP_CLOCK)
+               - self.px(COLLAPSE_ICON_SLOT))
         return alx, arx, max(0, arx - alx)
 
     # ---------- 两市成交额：渲染 ----------
@@ -3533,10 +3538,12 @@ class Panel:
     def _draw_collapse_icon(self):
         """展开态标题栏右端的 › 收起图标（横向折叠 v1.0.1 / D08）。
 
-        落点占「成交额右缘与时钟左缘之间」的空隙，与 _amt_region() 同源测
-        时钟宽，缩放/换肤后不漂移；窄窗钳制 x ≥ px(30) 不压标题文字。
-        透明热区 + tag_bind，点击只向右收起、return "break" 阻断拖动 /
-        双击折叠 / 行点击；收起态不画（由竖条把手的 ‹ 接管展开）。
+        落点居中于「量能右缘（已为图标让出 SLOT）与时钟左缘」之间的新空档，
+        与 _amt_region() 同源测时钟宽，缩放/换肤后不漂移；窄窗钳制 x ≥ px(30)
+        不压标题文字。2026-12-02 遮挡修复：量能右缘左移一个 SLOT，图标不再
+        压住 238/↓-62 等数字。透明热区 + tag_bind，点击只向右收起、
+        return "break" 阻断拖动 / 双击折叠 / 行点击；收起态不画（由竖条
+        把手的 ‹ 接管展开）。
         """
         c, t = self.cv, self.theme
         c.delete("collapse_icon")
@@ -3545,8 +3552,10 @@ class Panel:
         self._marq_fonts()
         clock_w = max(self._f_clock.measure("00:00:00"),
                       self._f_clock.measure("连接失败"))
-        # 时钟左缘 = W−px(13)−clock_w；图标落其左侧一个 SLOT 槽
-        ix = self.W - self.px(13) - clock_w - self.px(COLLAPSE_ICON_SLOT - 4)
+        # 与 _amt_region 同源：量能右缘 = W−13−clock_w−AMT_GAP_CLOCK−SLOT，
+        # 图标中心 = 量能右缘 + SLOT/2（居中于让出的空档）
+        ix = (self.W - self.px(13) - clock_w - self.px(AMT_GAP_CLOCK)
+              - self.px(COLLAPSE_ICON_SLOT) / 2)
         ix = max(self.px(30), int(ix))
         iy = self.head_h / 2
         half = self.px(COLLAPSE_ICON_SLOT) / 2
@@ -3554,7 +3563,7 @@ class Panel:
         c.create_rectangle(ix - half, 0, ix + half, self.head_h,
                            fill=t["head"], outline="", tags="collapse_icon")
         c.create_text(ix, iy, text=COLLAPSE_ICON, anchor="center",
-                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE),
+                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE, COLLAPSE_ICON_WEIGHT),
                       tags="collapse_icon")
         c.tag_bind("collapse_icon", "<Button-1>", self._on_collapse_icon)
 
@@ -5494,7 +5503,7 @@ class SView:
         c.create_rectangle(ix - half, 0, ix + half, self.H,
                            fill=t["head"], outline="", tags="collapse_icon")
         c.create_text(ix, y, text=COLLAPSE_ICON, anchor="center",
-                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE),
+                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE, COLLAPSE_ICON_WEIGHT),
                       tags="collapse_icon")
         c.tag_bind("collapse_icon", "<Button-1>", self._on_collapse_icon)
 
@@ -6501,7 +6510,7 @@ class BView:
         c.create_rectangle(ix - half, 0, ix + half, self.HEAD,
                            fill=t["head"], outline="", tags="collapse_icon")
         c.create_text(ix, hy, text=COLLAPSE_ICON, anchor="center",
-                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE),
+                      fill=t["cico"], font=(self.f_cn, COLLAPSE_ICON_SIZE, COLLAPSE_ICON_WEIGHT),
                       tags="collapse_icon")
         c.tag_bind("collapse_icon", "<Button-1>", self._on_collapse_icon)
 
@@ -8836,8 +8845,9 @@ class KlineWin:
         # toolbar.pack_forget() 一并隐藏，展开随 pack 回来。
         self.btn_collapse = mk_btn(tb, COLLAPSE_ICON, self.toggle_collapse,
                                    size=COLLAPSE_ICON_SIZE)
-        # 收起图标醒目蓝（与其余工具栏按钮的 sub 灰蓝区分）
-        self.btn_collapse.configure(fg=t["cico"], activeforeground=t["cico"])
+        # 收起图标荧光青 + 加粗放大（与其余工具栏按钮的 sub 灰蓝区分）
+        self.btn_collapse.configure(fg=t["cico"], activeforeground=t["cico"],
+                                    font=(self.p.f_cn, COLLAPSE_ICON_SIZE, COLLAPSE_ICON_WEIGHT))
         self.btn_collapse.pack(side="right", padx=self.px(8))
         # 宽度实测（AC-57）：映射后执行；估算 547.6 仅是设计意图，以实测为准
         self.win.after(400, self._check_tb_width)
@@ -11265,9 +11275,10 @@ def selftest():
     # 可见收起图标（横向折叠 v1.0.1 / D08）：常量、落点公式、极窄钳制、
     # 真窗口下 4 窗图标 item 存在且收起态不在可视区。
     cico_ok = True
-    # ① 常量自洽：字形收起/展开反向、字号与槽宽为正
+    # ① 常量自洽：字形收起/展开反向、字号≥15 加粗、槽宽为正（2026-12-02 放大加粗）
     cico_ok = cico_ok and (COLLAPSE_ICON == "›" and HANDLE_ARROW == "‹"
-                           and COLLAPSE_ICON_SIZE > 0 and COLLAPSE_ICON_SLOT > 0)
+                           and COLLAPSE_ICON_SIZE >= 15 and COLLAPSE_ICON_WEIGHT == "bold"
+                           and COLLAPSE_ICON_SLOT > 0)
     # ② Panel 落点公式：与 _amt_region 同源的 clock_w，窄窗 x ≥ px(30)
     try:
         class _IP:
@@ -11287,12 +11298,15 @@ def selftest():
         # 只验证公式算出的 x 落在窗口内且被钳制下限
         clock_w = max(ip._f_clock.measure("00:00:00"),
                       ip._f_clock.measure("连接失败"))
-        x_wide = ip.W - ip.px(13) - clock_w - ip.px(COLLAPSE_ICON_SLOT - 4)
+        # 2026-12-02 遮挡修复后公式：量能右缘再让出 SLOT，图标居中
+        x_wide = (ip.W - ip.px(13) - clock_w - ip.px(AMT_GAP_CLOCK)
+                  - ip.px(COLLAPSE_ICON_SLOT) / 2)
         x_wide = max(ip.px(30), int(x_wide))
         ip.W = ip.px(230)                      # 极窄窗
         clock_w = max(ip._f_clock.measure("00:00:00"),
                       ip._f_clock.measure("连接失败"))
-        x_narrow = ip.W - ip.px(13) - clock_w - ip.px(COLLAPSE_ICON_SLOT - 4)
+        x_narrow = (ip.W - ip.px(13) - clock_w - ip.px(AMT_GAP_CLOCK)
+                    - ip.px(COLLAPSE_ICON_SLOT) / 2)
         x_narrow = max(ip.px(30), int(x_narrow))
         cico_ok = cico_ok and (x_wide > ip.px(30) and x_narrow >= ip.px(30))
     except Exception as _ex:
